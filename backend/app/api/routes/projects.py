@@ -5,14 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_owned_project
 from app.db.database import get_db
-from app.models.models import Project, Task, TaskPriority, User, new_id, task_dependencies
+from app.models.models import Project, Task, TaskPriority, User, new_id, project_members, task_dependencies
 from app.schemas.projects import (
-    AnalyzeRequest, AnalyzeResponse, ProjectCreate, ProjectDetail, ProjectOut, TaskOut,
+    AnalyzeRequest, AnalyzeResponse, MemberAdd, MemberOut, ProjectCreate,
+    ProjectDetail, ProjectOut, TaskOut, TaskPatch,
 )
 from app.services.intake import READY_THRESHOLD, analyze_brief, generate_plan
 from app.services.llm import LLMError
+from app.services.queries import get_team, load_dependencies
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects", tags=["Projects"])
@@ -127,3 +129,52 @@ async def get_project(
     if project is None:  # 404 (not 403) so users can't probe for other people's ids
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
     return await build_detail(db, project)
+
+@router.get("/{project_id}/members", response_model=list[MemberOut])
+async def list_members(
+    project: Project = Depends(get_owned_project), db: AsyncSession = Depends(get_db)
+):
+    return await get_team(db, project)
+
+
+@router.post("/{project_id}/members", response_model=list[MemberOut], status_code=status.HTTP_201_CREATED)
+async def add_member(
+    data: MemberAdd,
+    project: Project = Depends(get_owned_project),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await db.scalar(select(User).where(User.email == data.email.lower()))
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No user with that email. They need to register first.")
+    if user.id in {u.id for u in await get_team(db, project)}:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Already on the team")
+    await db.execute(insert(project_members).values(project_id=project.id, user_id=user.id))
+    await db.commit()
+    return await get_team(db, project)
+
+
+@router.patch("/{project_id}/tasks/{task_id}", response_model=TaskOut)
+async def update_task(
+    task_id: str,
+    data: TaskPatch,
+    project: Project = Depends(get_owned_project),
+    db: AsyncSession = Depends(get_db),
+):
+    task = await db.scalar(select(Task).where(Task.id == task_id, Task.project_id == project.id))
+    if task is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found")
+
+    changes = data.model_dump(exclude_unset=True)  # only what the client actually sent
+    if "status" in changes and changes["status"] is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "status cannot be null")
+    if changes.get("assignee_id") is not None:
+        if changes["assignee_id"] not in {u.id for u in await get_team(db, project)}:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Assignee is not on this project's team")
+
+    for field, value in changes.items():
+        setattr(task, field, value)
+    await db.commit()
+    await db.refresh(task)
+
+    deps = await load_dependencies(db, [task.id])
+    return TaskOut.model_validate(task).model_copy(update={"depends_on": deps.get(task.id, [])})

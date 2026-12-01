@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.models.models import ProjectStatus, TaskPriority, TaskStatus
 from app.schemas.intake import Analysis
@@ -42,6 +42,8 @@ class TaskOut(BaseModel):
     priority: TaskPriority
     estimated_hours: float | None
     position: int
+    assignee_id: str | None
+    due_date: datetime | None
     depends_on: list[str] = Field(default_factory=list)  # real task ids
 
 
@@ -59,3 +61,28 @@ class ProjectOut(BaseModel):
 
 class ProjectDetail(ProjectOut):
     tasks: list[TaskOut]
+
+class TaskPatch(BaseModel):
+    status: TaskStatus | None = None
+    assignee_id: str | None = None   # send null to unassign
+    due_date: datetime | None = None
+
+    @field_validator("due_date")
+    @classmethod
+    def make_aware(cls, v: datetime | None) -> datetime | None:
+        if v is not None and v.tzinfo is None:
+            return v.replace(tzinfo=timezone.utc)
+        return v
+
+
+class MemberAdd(BaseModel):
+    email: EmailStr
+
+
+class MemberOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    email: EmailStr
+    name: str
+    skills: list[str]
