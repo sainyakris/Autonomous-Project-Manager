@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:3000"
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    AUTONOMY_THRESHOLD: float = 0.75
 
     @field_validator("DATABASE_URL")
     @classmethod
