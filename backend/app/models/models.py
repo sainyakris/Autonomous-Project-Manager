@@ -48,6 +48,18 @@ class TaskPriority(str, enum.Enum):
     HIGH = "high"
     CRITICAL = "critical"
 
+class DecisionAction(str, enum.Enum):
+    ASSIGN = "assign"
+    EXTEND_DUE_DATE = "extend_due_date"
+    ESCALATE = "escalate"       # "a human needs to look at this"
+
+
+class DecisionStatus(str, enum.Enum):
+    EXECUTED = "executed"       # the system acted on its own
+    ESCALATED = "escalated"     # waiting for a human
+    APPROVED = "approved"       # a human approved, then the system applied it
+    REJECTED = "rejected"       # a human said no
+
 # Many-to-many link between tasks: "task_id cannot start until depends_on_id is done"
 task_dependencies = Table(
     "task_dependencies",
@@ -57,6 +69,13 @@ task_dependencies = Table(
     CheckConstraint("task_id <> depends_on_id", name="ck_task_not_self_dependent"),
 )
 
+# Who works on a project. The owner is always part of the team too (see get_team).
+project_members = Table(
+    "project_members",
+    Base.metadata,
+    Column("project_id", ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+)
 
 class User(Base):
     __tablename__ = "users"
@@ -118,5 +137,39 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    assignee_id: Mapped[str | None] = mapped_column(
+    ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     project: Mapped["Project"] = relationship(back_populates="tasks")
+
+class Decision(Base):
+    """Audit log: one row per rule finding the engine handled."""
+
+    __tablename__ = "decisions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    # SET NULL, not CASCADE: the audit trail survives even if the task is deleted
+    task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tasks.id", ondelete="SET NULL"), index=True
+    )
+    rule: Mapped[str] = mapped_column(String(30))
+    action: Mapped[DecisionAction] = mapped_column(enum_column(DecisionAction))
+    status: Mapped[DecisionStatus] = mapped_column(enum_column(DecisionStatus), index=True)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    reasoning: Mapped[str] = mapped_column(Text)
+    model_confidence: Mapped[float] = mapped_column(Float)
+    rule_certainty: Mapped[float] = mapped_column(Float)
+    confidence: Mapped[float] = mapped_column(Float)   # what the threshold was compared against
+    threshold: Mapped[float] = mapped_column(Float)    # the threshold in force at the time
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )  # null when the system resolved it itself

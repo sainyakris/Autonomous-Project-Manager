@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.database import engine, get_db
 
-from app.api.routes import auth, projects
+from app.api.routes import auth, autonomy, projects
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -28,6 +28,7 @@ app.add_middleware(
 )
 
 app.include_router(projects.router, prefix="/api/v1")
+app.include_router(autonomy.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 
 
